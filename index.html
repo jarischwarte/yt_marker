@@ -9,8 +9,14 @@
  #layout{display:grid;grid-template-columns:380px minmax(0,1fr);gap:16px;align-items:start}
  main{grid-column:2;grid-row:1} aside{grid-column:1;grid-row:1}
  @media (max-width:850px){#layout{grid-template-columns:minmax(0,1fr)} main,aside{grid-column:1;grid-row:auto} main{order:-1}}
- #box{aspect-ratio:16/9;background:#000} #box iframe{width:100%;height:100%}
+ #box{aspect-ratio:16/9;background:#000;margin:0 auto} #box iframe{width:100%;height:100%}
  input,button,select{font:inherit;padding:4px 8px;margin:4px 2px}
+ main p{margin:6px 0}
+ #res{font-size:13px;margin-top:8px} #res th,#res td{border:1px solid #bbb;text-align:center;padding:1px 3px;line-height:18px}
+ #res input{width:100%;box-sizing:border-box;font:inherit;border:0;background:transparent;margin:0;padding:0;text-align:center}
+ #res input:focus{outline:2px solid #06c} #res th{font-weight:600}
+ .rt{background:#fff2cc} .kick{background:#cfe2f3} .count{background:#d9ead3} .freq{background:#ead1dc}
+ #wide{overflow-x:auto}
  #url{width:60%} table{border-collapse:collapse;width:100%}
  .event{width:100%;text-align:left} .event.done{background:#d8f0d8} .event.next{font-weight:bold}
  .time{cursor:pointer;color:#06c}
@@ -38,12 +44,21 @@
 </aside>
 <main>
 <div id="box"><div id="player"></div></div>
-<p>Time: <b id="now">0.000</b> s &nbsp; Video frame rate:
-<select id="fps"><option>25</option><option selected>30</option><option>50</option><option>60</option></select></p>
-<p>Space: play/pause &nbsp; A/D: one frame &nbsp; Z/C: one second &nbsp; M: mark &nbsp; U: undo</p>
-<h3>Race results</h3><table><tbody id="results"></tbody></table>
+<p>Time: <b id="now">0.000</b> s &nbsp; Frame rate:
+<select id="fps"><option>25</option><option selected>30</option><option>50</option><option>60</option></select>
+&nbsp; <small>Space: play/pause · A/D: frame · Z/C: second · M: mark · U: undo</small></p>
+
 </main>
 </div>
+<div id="wide"><table id="res">
+<thead>
+<tr><th rowspan="2">Date</th><th rowspan="2">Race</th><th rowspan="2">Pool</th><th rowspan="2">Swimmer</th>
+<th rowspan="2">Gender</th><th rowspan="2">Distance</th><th rowspan="2">Stroke</th><th rowspan="2">Final / Prelim / Relay</th>
+<th colspan="4">splits</th><th rowspan="2" class="rt">start 15m (R.T.)</th><th colspan="2">uw</th><th colspan="4">uinti</th></tr>
+<tr><th>200m</th><th>100m</th><th>50m</th><th>25m</th><th class="kick">dolphin kick count</th><th>distance under water</th>
+<th class="count">(25m) stroke count</th><th>DPS</th><th class="freq">Freq</th><th>Tempo</th></tr>
+</thead>
+<tbody id="results"></tbody></table></div>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -59,29 +74,113 @@ function events(){
   return list;
 }
 const touch = n => 5 + 3 * n;  // index of the wall touch ending length n (from 0)
-function results(){
-  const out = [], lengths = distance / 25;
-  const add = (name, a, b, f, unit) => {
-    if (marks[a] && marks[b] && marks[b].t > marks[a].t)
-      out.push([name, f(marks[b].t - marks[a].t), unit]);
-  };
-  const time = d => d, rate = d => 180 / d;
-  add('Reaction time', 0, 1, time, 's');
-  add('Time to head at 15 m', 0, 2, time, 's');
-  for (let n = 0; n < lengths; n++)
-    add(ORDINAL[n] + ' 25 m split', n ? touch(n - 1) : 0, touch(n), time, 's');
-  if (lengths > 2)
-    for (let n = 1; n < lengths; n += 2)
-      add(ORDINAL[(n - 1) / 2] + ' 50 m split', n > 1 ? touch(n - 2) : 0, touch(n), time, 's');
-  add('Total time', 0, touch(lengths - 1), time, 's');
-  for (let n = 0; n < lengths; n++)
-    add(ORDINAL[n] + ' 25 m stroke rate', 3 + 3 * n, 4 + 3 * n, rate, 'cycles/min');
-  return out;
+const MANUAL = ['strokes', 'kicks', 'underwater'];
+let manual = [];  // typed values, one object per length
+function span(a, b){
+  return marks[a] && marks[b] && marks[b].t > marks[a].t ? marks[b].t - marks[a].t : null;
 }
+function results(){
+  return Array.from({length: distance / 25}, (_, n) => {
+    const cycle = span(3 + 3 * n, 4 + 3 * n);
+    return {
+      length: (n + 1) * 25 + ' m',
+      split: span(n ? touch(n - 1) : 0, touch(n)),
+      fifty: n % 2 ? span(n > 1 ? touch(n - 2) : 0, touch(n)) : null,
+      total: span(0, touch(n)),
+      rate: cycle ? 180 / cycle : null
+    };
+  });
+}
+const info = {};  // date, race name, swimmer and so on
+const INFO = ['date', 'race', 'pool', 'swimmer', 'gender', 'distance', 'stroke', 'heat'];
+const WIDTH = {date:90, race:120, pool:40, swimmer:130, gender:30, distance:40, stroke:40, heat:40};
+function fmt(v){
+  const t = v === null ? '' : v.toFixed(2);
+  return $('comma').checked ? t.replace('.', ',') : t;
+}
+function clock(v){  // 0:58,32
+  if (v === null) return '';
+  const cs = Math.round(v * 100), m = Math.floor(cs / 6000);
+  const rest = fmt((cs % 6000) / 100);
+  return m + ':' + (cs % 6000 < 1000 ? '0' : '') + rest;
+}
+// every cell of the table as text, one object per 25 m length
+function tableData(){
+  const lengths = distance / 25;
+  const whole = (n, size) => {  // split or race time, on the last length of each block
+    const per = size / 25;
+    if (size > distance || (n + 1) % per) return null;
+    const first = n + 1 - per;
+    const v = span(first ? touch(first - 1) : 0, touch(n));
+    return size >= 100 && size === distance ? clock(v) : fmt(v);
+  };
+  const rt = span(0, 1);
+  return results().map((r, n) => ({
+    s200: whole(n, 200), s100: whole(n, 100), s50: whole(n, 50), s25: fmt(r.split),
+    start: n ? '' : (fmt(span(0, 2)) + (rt === null ? '' : ' (' + fmt(rt) + ')')).trim(),
+    freq: r.rate ? String(Math.round(r.rate)) : '',
+    tempo: r.rate ? fmt(60 / r.rate) : ''
+  }));
+}
+function field(store, key){
+  const input = document.createElement('input');
+  input.value = store[key] || '';
+  input.setAttribute('aria-label', key);
+  input.oninput = () => store[key] = input.value;
+  input.onkeydown = e => { if (e.key === 'Enter' || e.key === 'Escape') input.blur(); };
+  return input;
+}
+function drawResults(){
+  const res = $('results'); res.textContent = '';
+  const data = tableData();
+  info.distance = String(distance);
+  if (info.pool === undefined) info.pool = '25m';
+  data.forEach((r, n) => {
+    const tr = res.insertRow();
+    const cell = (text, cls) => {
+      const td = tr.insertCell(); td.textContent = text; if (cls) td.className = cls; return td;
+    };
+    const entry = (key, cls) => {
+      manual[n] = manual[n] || {};
+      const td = cell('', cls); td.style.minWidth = '50px'; td.appendChild(field(manual[n], key));
+    };
+    if (!n) INFO.forEach(key => {
+      const td = cell(''); td.rowSpan = data.length; td.style.width = WIDTH[key] + 'px';
+      td.style.minWidth = WIDTH[key] + 'px'; td.appendChild(field(info, key));
+    });
+    [['s200', 200], ['s100', 100], ['s50', 50]].forEach(([key, size]) => {
+      const per = size / 25;
+      if (size > distance) { if (!n) cell('').rowSpan = data.length; }
+      else if (n % per === 0) cell(data[n + per - 1][key]).rowSpan = per;
+    });
+    cell(r.s25);
+    if (!n) cell(r.start, 'rt').rowSpan = data.length;
+    entry('kicks', 'kick'); entry('underwater'); entry('strokes', 'count');
+    cell('');  // DPS: left empty for now
+    cell(r.freq, 'freq'); cell(r.tempo);
+  });
+}
+const typed = () => manual.some(m => m && Object.values(m).some(Boolean));
+$('comma').onchange = () => drawResults();
+
+// size the video so the whole results table fits in the window
+function fit(){
+  const box = $('box'), main = box.parentElement;
+  box.style.width = '100%';
+  const other = main.offsetHeight - box.offsetHeight;
+  const top = box.getBoundingClientRect().top + window.scrollY;
+  const height = Math.max(200, window.innerHeight - top - other - $('wide').offsetHeight - 12);
+  box.style.width = Math.min(main.clientWidth, height * 16 / 9) + 'px';
+  // keep the button column no taller than the video side
+  $('scroll').style.maxHeight = Math.max(200, main.offsetHeight - 110) + 'px';
+  $('scroll').style.minHeight = '0';
+}
+window.addEventListener('resize', fit);
+
 $('race').onchange = () => {
-  if (marks.length && !confirm('Clear the current marks?')) { $('race').value = distance; return; }
+  if ((marks.length || typed()) && !confirm('Clear the current marks and typed values?')) { $('race').value = distance; return; }
   distance = Number($('race').value);
-  marks = []; history = []; draw(); $('scroll').scrollTop = 0; $('race').blur();
+  marks = []; manual = []; history = []; draw(); fit(); $('scroll').scrollTop = 0; $('race').blur();
 };
 
 function videoId(text){
@@ -95,7 +194,7 @@ $('load').onclick = () => {
   if (player) { player.loadVideoById(id); }
   else player = new YT.Player('player', {videoId:id, playerVars:{rel:0},
       events:{onReady:()=>ready=true, onError:e=>alert('YouTube error ' + e.data)}});
-  marks = []; history = []; draw(); $('url').blur();
+  marks = []; manual = []; history = []; draw(); $('url').blur();
 };
 function step(seconds){
   player.pauseVideo();
@@ -148,11 +247,7 @@ function draw(){
     time.onclick = () => { player.pauseVideo(); player.seekTo(m.t, true); };
     const d = since(i); gap.textContent = d === null ? '' : d.toFixed(3);
   }
-  const res = $('results'); res.textContent = '';
-  results().forEach(([name, value, unit]) => {
-    const tr = res.insertRow();
-    [name, value.toFixed(2), unit].forEach(x => tr.insertCell().textContent = x);
-  });
+  drawResults();
 }
 $('mark').onclick = () => mark();
 $('csv').onclick = () => {
@@ -164,8 +259,15 @@ $('csv').onclick = () => {
     const d = since(i);
     lines.push(['"' + label(i).replace(/"/g,'""') + '"', num(m.t), d === null ? '' : num(d)].join(sep));
   });
-  if (results().length) lines.push('', ['Result','Value','Unit'].join(sep));
-  results().forEach(([name, value, unit]) => lines.push([name, num(value), unit].join(sep)));
+  const q = v => '"' + String(v === null ? '' : v).replace(/"/g, '""') + '"';
+  lines.push('', ['Date','Race','Pool','Swimmer','Gender','Distance','Stroke','Final / Prelim / Relay',
+    '200m','100m','50m','25m','start 15m (R.T.)','dolphin kick count','distance under water',
+    '(25m) stroke count','DPS','Freq','Tempo'].map(q).join(sep));
+  tableData().forEach((r, n) => {
+    const m = manual[n] || {};
+    lines.push([...INFO.map(k => n ? '' : info[k]), r.s200, r.s100, r.s50, r.s25, r.start,
+      m.kicks || '', m.underwater || '', m.strokes || '', '', r.freq, r.tempo].map(q).join(sep));
+  });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\n')], {type:'text/csv'}));
   a.download = 'race_' + distance + 'm.csv'; a.click();
@@ -185,6 +287,7 @@ document.addEventListener('keydown', e => {
   e.preventDefault();
 });
 draw();
+fit();
 setInterval(() => {
   if (ready) $('now').textContent = player.getCurrentTime().toFixed(3);
   // take keyboard focus back after a click inside the video
