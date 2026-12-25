@@ -5,27 +5,44 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>YouTube Marker</title>
 <style>
- body{font-family:system-ui,sans-serif;max-width:900px;margin:20px auto;padding:0 12px}
+ body{font-family:system-ui,sans-serif;margin:12px;padding:0}
+ #layout{display:grid;grid-template-columns:380px minmax(0,1fr);gap:16px;align-items:start}
+ main{grid-column:2;grid-row:1} aside{grid-column:1;grid-row:1}
+ @media (max-width:850px){#layout{grid-template-columns:minmax(0,1fr)} main,aside{grid-column:1;grid-row:auto} main{order:-1}}
  #box{aspect-ratio:16/9;background:#000} #box iframe{width:100%;height:100%}
  input,button,select{font:inherit;padding:4px 8px;margin:4px 2px}
  #url{width:60%} table{border-collapse:collapse;width:100%}
+ .event{width:100%;text-align:left} .event.done{background:#d8f0d8} .event.next{font-weight:bold}
  textarea{width:100%;font:inherit} .todo{color:#888} .next{color:#000;font-weight:bold} .time{cursor:pointer;color:#06c}
  td,th{border-bottom:1px solid #ccc;text-align:left;padding:4px}
 </style>
 </head>
 <body>
 <input id="url" placeholder="Paste YouTube link"><button id="load">Load</button>
+
+
+
+
+
+
+
+<div id="layout">
+<aside>
+<table><thead><tr><th>Event (click to mark)</th><th>Time (s)</th><th>Since previous (s)</th></tr></thead><tbody id="rows"></tbody></table>
+<p><button id="mark">Mark (M)</button><button id="csv">Download CSV</button>
+<label><input type="checkbox" id="comma" checked>Decimal comma</label></p>
 <details open><summary>Events to mark (one per line, in order)</summary>
 <button id="race">Race list</button><button id="training">Training list</button>
 <textarea id="list" rows="9"></textarea></details>
+</aside>
+<main>
 <div id="box"><div id="player"></div></div>
 <p>Time: <b id="now">0.000</b> s &nbsp; Video frame rate:
 <select id="fps"><option>25</option><option selected>30</option><option>50</option><option>60</option></select></p>
 <p>Space: play/pause &nbsp; A/D: one frame &nbsp; Z/C: one second &nbsp; M: mark &nbsp; U: undo</p>
-<button id="mark">Mark (M)</button><button id="csv">Download CSV</button>
-<label><input type="checkbox" id="comma" checked>Decimal comma</label>
-<table><thead><tr><th>Event (click to rename a mark)</th><th>Time (s)</th><th>Since previous (s)</th></tr></thead><tbody id="rows"></tbody></table>
 <h3>Race results</h3><table><tbody id="results"></tbody></table>
+</main>
+</div>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -39,7 +56,7 @@ const TRAINING = ['Feet leave wall','Head at 5 m','Dolphin kick A','Dolphin kick
 $('list').value = RACE;
 function preset(text){
   if (marks.length && !confirm('Clear the current marks?')) return;
-  marks = []; $('list').value = text; $('list').oninput();
+  marks = []; history = []; $('list').value = text; $('list').oninput();
 }
 $('race').onclick = () => preset(RACE);
 $('training').onclick = () => preset(TRAINING);
@@ -77,45 +94,66 @@ $('load').onclick = () => {
   if (player) { player.loadVideoById(id); }
   else player = new YT.Player('player', {videoId:id, playerVars:{rel:0},
       events:{onReady:()=>ready=true, onError:e=>alert('YouTube error ' + e.data)}});
-  marks = []; draw(); $('url').blur();
+  marks = []; history = []; draw(); $('url').blur();
 };
 function step(seconds){
   player.pauseVideo();
   player.seekTo(Math.max(0, player.getCurrentTime() + seconds), true);
 }
-function mark(){
+let history = [];
+const label = i => events()[i] || 'Mark ' + (i + 1);
+function nextFree(){ let i = 0; while (marks[i]) i++; return i; }
+function mark(i){
   if (!ready) return;
-  marks.push({label:events()[marks.length] || 'Mark ' + (marks.length + 1), t:player.getCurrentTime()});
+  if (typeof i !== 'number') i = nextFree();
+  history.push([i, marks[i]]);
+  marks[i] = {t:player.getCurrentTime()};
   draw();
+}
+function undo(){
+  if (!history.length) return;
+  const [i, old] = history.pop();
+  marks[i] = old;
+  while (marks.length && !marks[marks.length - 1]) marks.pop();
+  draw();
+}
+function since(i){
+  for (let j = i - 1; j >= 0; j--) if (marks[j]) return marks[i].t - marks[j].t;
+  return null;
 }
 function draw(){
   const body = $('rows'); body.textContent = '';
-  marks.forEach((m, i) => {
-    const tr = body.insertRow();
-    const name = tr.insertCell(); name.contentEditable = true; name.textContent = m.label;
-    name.oninput = () => m.label = name.textContent;
-    const time = tr.insertCell(); time.textContent = m.t.toFixed(3); time.className = 'time';
+  const next = nextFree(), count = Math.max(events().length, marks.length);
+  for (let i = 0; i < count; i++) {
+    const m = marks[i], tr = body.insertRow();
+    const button = document.createElement('button');
+    button.textContent = (i === next ? '▶ ' : '') + label(i);
+    button.className = 'event' + (m ? ' done' : i === next ? ' next' : '');
+    button.onmousedown = e => e.preventDefault();  // keep Space for play/pause
+    button.onclick = () => { mark(i); };
+    tr.insertCell().appendChild(button);
+    const time = tr.insertCell(), gap = tr.insertCell();
+    if (!m) continue;
+    time.textContent = m.t.toFixed(3); time.className = 'time';
     time.onclick = () => { player.pauseVideo(); player.seekTo(m.t, true); };
-    tr.insertCell().textContent = i ? (m.t - marks[i-1].t).toFixed(3) : '';
-  });
+    const d = since(i); gap.textContent = d === null ? '' : d.toFixed(3);
+  }
   const res = $('results'); res.textContent = '';
   results().forEach(([name, value, unit]) => {
     const tr = res.insertRow();
     [name, value.toFixed(2), unit].forEach(x => tr.insertCell().textContent = x);
   });
-  events().slice(marks.length).forEach((label, i) => {
-    const tr = body.insertRow(); tr.className = i ? 'todo' : 'next';
-    tr.insertCell().textContent = (i ? '' : '▶ ') + label;
-    tr.insertCell(); tr.insertCell();
-  });
 }
-$('mark').onclick = mark;
+$('mark').onclick = () => mark();
 $('csv').onclick = () => {
   const comma = $('comma').checked, sep = comma ? ';' : ',';
   const num = v => comma ? v.toFixed(3).replace('.', ',') : v.toFixed(3);
   const lines = [['Label','Time (s)','Since previous (s)'].join(sep)];
-  marks.forEach((m, i) => lines.push(['"' + m.label.replace(/"/g,'""') + '"', num(m.t),
-    i ? num(m.t - marks[i-1].t) : ''].join(sep)));
+  marks.forEach((m, i) => {
+    if (!m) return;
+    const d = since(i);
+    lines.push(['"' + label(i).replace(/"/g,'""') + '"', num(m.t), d === null ? '' : num(d)].join(sep));
+  });
   if (results().length) lines.push('', ['Result','Value','Unit'].join(sep));
   results().forEach(([name, value, unit]) => lines.push([name, num(value), unit].join(sep)));
   const a = document.createElement('a');
@@ -132,7 +170,7 @@ document.addEventListener('keydown', e => {
   else if (k === 'z') step(-1);
   else if (k === 'c') step(1);
   else if (k === 'm') mark();
-  else if (k === 'u') { marks.pop(); draw(); }
+  else if (k === 'u') undo();
   else return;
   e.preventDefault();
 });
