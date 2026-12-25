@@ -9,22 +9,62 @@
  #box{aspect-ratio:16/9;background:#000} #box iframe{width:100%;height:100%}
  input,button,select{font:inherit;padding:4px 8px;margin:4px 2px}
  #url{width:60%} table{border-collapse:collapse;width:100%}
+ textarea{width:100%;font:inherit} .todo{color:#888} .next{color:#000;font-weight:bold} .time{cursor:pointer;color:#06c}
  td,th{border-bottom:1px solid #ccc;text-align:left;padding:4px}
 </style>
 </head>
 <body>
 <input id="url" placeholder="Paste YouTube link"><button id="load">Load</button>
+<details open><summary>Events to mark (one per line, in order)</summary>
+<button id="race">Race list</button><button id="training">Training list</button>
+<textarea id="list" rows="9"></textarea></details>
 <div id="box"><div id="player"></div></div>
 <p>Time: <b id="now">0.000</b> s &nbsp; Video frame rate:
 <select id="fps"><option>25</option><option selected>30</option><option>50</option><option>60</option></select></p>
 <p>Space: play/pause &nbsp; A/D: one frame &nbsp; Z/C: one second &nbsp; M: mark &nbsp; U: undo</p>
 <button id="mark">Mark (M)</button><button id="csv">Download CSV</button>
 <label><input type="checkbox" id="comma" checked>Decimal comma</label>
-<table><thead><tr><th>Label (click to type)</th><th>Time (s)</th><th>Since previous (s)</th></tr></thead><tbody id="rows"></tbody></table>
+<table><thead><tr><th>Event (click to rename a mark)</th><th>Time (s)</th><th>Since previous (s)</th></tr></thead><tbody id="rows"></tbody></table>
+<h3>Race results</h3><table><tbody id="results"></tbody></table>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const $ = id => document.getElementById(id);
 let player, ready = false, marks = [];
+const events = () => $('list').value.split('\n').map(x => x.trim()).filter(Boolean);
+const RACE = ['Starting light','Feet off','Head at 15 m','1st 25 m: Stroke A',
+  '1st 25 m: Stroke B (3 cycles after A)','1st 25 m: Wall touch','2nd 25 m: Stroke A',
+  '2nd 25 m: Stroke B (3 cycles after A)','2nd 25 m: Wall touch'].join('\n');
+const TRAINING = ['Feet leave wall','Head at 5 m','Dolphin kick A','Dolphin kick B','Head at 15 m',
+  'Stroke A','Stroke B','Hand at wall'].join('\n');
+$('list').value = RACE;
+function preset(text){
+  if (marks.length && !confirm('Clear the current marks?')) return;
+  marks = []; $('list').value = text; $('list').oninput();
+}
+$('race').onclick = () => preset(RACE);
+$('training').onclick = () => preset(TRAINING);
+function results(){
+  if (events().join('\n') !== RACE) return [];
+  const out = [];
+  const add = (name, a, b, f, unit) => {
+    if (marks[a] && marks[b] && marks[b].t > marks[a].t)
+      out.push([name, f(marks[b].t - marks[a].t), unit]);
+  };
+  const time = d => d, rate = d => 180 / d;
+  add('Reaction time', 0, 1, time, 's');
+  add('Time to head at 15 m', 0, 2, time, 's');
+  add('1st 25 m split', 0, 5, time, 's');
+  add('2nd 25 m split', 5, 8, time, 's');
+  add('Total time', 0, 8, time, 's');
+  add('1st 25 m stroke rate', 3, 4, rate, 'cycles/min');
+  add('2nd 25 m stroke rate', 6, 7, rate, 'cycles/min');
+  return out;
+}
+try { const saved = localStorage.getItem('ytEvents'); if (saved !== null) $('list').value = saved; } catch (e) {}
+$('list').oninput = () => {
+  try { localStorage.setItem('ytEvents', $('list').value); } catch (e) {}
+  draw();
+};
 
 function videoId(text){
   const m = text.match(/(?:v=|youtu\.be\/|shorts\/|embed\/|live\/)([\w-]{11})/);
@@ -45,7 +85,7 @@ function step(seconds){
 }
 function mark(){
   if (!ready) return;
-  marks.push({label:'Mark ' + (marks.length + 1), t:player.getCurrentTime()});
+  marks.push({label:events()[marks.length] || 'Mark ' + (marks.length + 1), t:player.getCurrentTime()});
   draw();
 }
 function draw(){
@@ -54,8 +94,19 @@ function draw(){
     const tr = body.insertRow();
     const name = tr.insertCell(); name.contentEditable = true; name.textContent = m.label;
     name.oninput = () => m.label = name.textContent;
-    tr.insertCell().textContent = m.t.toFixed(3);
+    const time = tr.insertCell(); time.textContent = m.t.toFixed(3); time.className = 'time';
+    time.onclick = () => { player.pauseVideo(); player.seekTo(m.t, true); };
     tr.insertCell().textContent = i ? (m.t - marks[i-1].t).toFixed(3) : '';
+  });
+  const res = $('results'); res.textContent = '';
+  results().forEach(([name, value, unit]) => {
+    const tr = res.insertRow();
+    [name, value.toFixed(2), unit].forEach(x => tr.insertCell().textContent = x);
+  });
+  events().slice(marks.length).forEach((label, i) => {
+    const tr = body.insertRow(); tr.className = i ? 'todo' : 'next';
+    tr.insertCell().textContent = (i ? '' : '▶ ') + label;
+    tr.insertCell(); tr.insertCell();
   });
 }
 $('mark').onclick = mark;
@@ -65,12 +116,14 @@ $('csv').onclick = () => {
   const lines = [['Label','Time (s)','Since previous (s)'].join(sep)];
   marks.forEach((m, i) => lines.push(['"' + m.label.replace(/"/g,'""') + '"', num(m.t),
     i ? num(m.t - marks[i-1].t) : ''].join(sep)));
+  if (results().length) lines.push('', ['Result','Value','Unit'].join(sep));
+  results().forEach(([name, value, unit]) => lines.push([name, num(value), unit].join(sep)));
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + lines.join('\n')], {type:'text/csv'}));
   a.download = 'youtube_marks.csv'; a.click();
 };
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' || e.target.isContentEditable) return;
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
   if (!ready || e.ctrlKey || e.metaKey) return;
   const k = e.key.toLowerCase(), f = 1 / Number($('fps').value);
   if (k === ' ') player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo();
@@ -83,6 +136,7 @@ document.addEventListener('keydown', e => {
   else return;
   e.preventDefault();
 });
+draw();
 setInterval(() => {
   if (ready) $('now').textContent = player.getCurrentTime().toFixed(3);
   // take keyboard focus back after a click inside the video
