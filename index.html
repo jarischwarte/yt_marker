@@ -37,6 +37,10 @@
 
 <div id="layout">
 <aside>
+<details id="import"><summary>Import result from Swimify</summary>
+<input id="link" placeholder="Paste the result page link" style="width:95%">
+<textarea id="paste" rows="5" placeholder="Paste the swimmer's result" style="width:95%;font:inherit"></textarea>
+<button id="doImport">Import</button> <span id="imported"></span></details>
 <label>Race <select id="race"><option value="50">50 m</option><option value="100">100 m</option><option value="200">200 m</option></select></label>
 <div id="scroll"><table><thead><tr><th>Event (click to mark)</th><th>Time (s)</th><th>Since previous (s)</th></tr></thead><tbody id="rows"></tbody></table></div>
 <p><button id="mark">Mark (M)</button><button id="csv">Download CSV</button>
@@ -80,15 +84,22 @@ function events(){
 const touch = n => 5 + 3 * n;  // index of the wall touch ending length n (from 0)
 const MANUAL = ['strokes', 'kicks', 'underwater'];
 let manual = [];  // typed values, one object per length
+let official = {};  // imported reaction time and final time
 function span(a, b){
   return marks[a] && marks[b] && marks[b].t > marks[a].t ? marks[b].t - marks[a].t : null;
+}
+// official time between two distances, or null if the result does not have it
+function officialSpan(from, to){
+  const at = m => m === 0 ? 0 : m === distance && official.time !== undefined ? official.time
+    : (official.splits || {})[m] ?? null;
+  return at(from) === null || at(to) === null ? null : at(to) - at(from);
 }
 function results(){
   return Array.from({length: distance / 25}, (_, n) => {
     const cycle = span(3 + 3 * n, 4 + 3 * n);
     return {
       length: (n + 1) * 25 + ' m',
-      split: span(n ? touch(n - 1) : 0, touch(n)),
+      split: officialSpan(25 * n, 25 * (n + 1)) ?? span(n ? touch(n - 1) : 0, touch(n)),
       fifty: n % 2 ? span(n > 1 ? touch(n - 2) : 0, touch(n)) : null,
       total: span(0, touch(n)),
       rate: cycle ? 180 / cycle : null
@@ -115,10 +126,10 @@ function tableData(){
     const per = size / 25;
     if (size > distance || (n + 1) % per) return null;
     const first = n + 1 - per;
-    const v = span(first ? touch(first - 1) : 0, touch(n));
+    const v = officialSpan(25 * first, 25 * (n + 1)) ?? span(first ? touch(first - 1) : 0, touch(n));
     return size >= 100 && size === distance ? clock(v) : fmt(v);
   };
-  const rt = span(0, 1);
+  const rt = official.rt ?? span(0, 1);
   return results().map((r, n) => ({
     s200: whole(n, 200), s100: whole(n, 100), s50: whole(n, 50), s25: fmt(r.split),
     start: n ? '' : (fmt(span(0, 2)) + (rt === null ? '' : ' (' + fmt(rt) + ')')).trim(),
@@ -185,7 +196,7 @@ window.addEventListener('resize', fit);
 $('race').onchange = () => {
   if ((marks.length || typed()) && !confirm('Clear the current marks and typed values?')) { $('race').value = distance; return; }
   distance = Number($('race').value);
-  marks = []; manual = []; history = []; draw(); fit(); $('scroll').scrollTop = 0; $('race').blur();
+  marks = []; manual = []; official = {}; history = []; draw(); fit(); $('scroll').scrollTop = 0; $('race').blur();
 };
 
 function videoId(text){
@@ -199,6 +210,7 @@ $('load').onclick = () => {
   if (player) { player.loadVideoById(id); }
   else player = new YT.Player('player', {videoId:id, playerVars:{rel:0},
       events:{onReady:()=>ready=true, onError:e=>alert('YouTube error ' + e.data)}});
+  if (marks.length) official = {};
   marks = []; manual = []; history = []; draw(); $('url').blur();
 };
 function step(seconds){
@@ -254,6 +266,47 @@ function draw(){
   }
   drawResults();
 }
+// ---- import a copied result ----
+function parseResult(text){
+  const all = text.split('\n').map(x => x.trim()).filter(Boolean), out = {splits:{}};
+  const TIME = /^(\d{1,2}:)?\d\d[.,]\d\d$/;
+  const seconds = t => t.replace(',', '.').split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
+  // "50m:" followed by the running time at that point
+  all.forEach((x, i) => {
+    const m = x.match(/^(\d+)\s?m:?$/i);
+    if (m && TIME.test(all[i + 1] || '')) out.splits[m[1]] = seconds(all[i + 1]);
+  });
+  const first = all.findIndex(x => /^\d+\s?m:?$/i.test(x));
+  const lines = first < 0 ? all : all.slice(0, first);
+  const year = lines.findIndex(x => /^(19|20)\d\d$/.test(x));
+  if (year > 0) out.swimmer = lines[year - 1].replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2');
+  const rt = lines.findIndex((x, i) => i > year && /^\+?[01][.,]\d\d$/.test(x));
+  if (rt >= 0) out.rt = Number(lines[rt].replace(',', '.'));
+  const time = lines.find((x, i) => i > Math.max(year, rt) && TIME.test(x));
+  if (time) out.time = seconds(time);
+  return out;
+}
+function parseLink(url){
+  const m = url.match(/competitions\/([a-z0-9-]+?)-(\d{4}-\d\d-\d\d)(?:\/|$)/i);
+  if (!m) return {};
+  const word = w => w.length <= 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1);
+  return {race: m[1].split('-').map(word).join(' '), date: m[2]};
+}
+$('doImport').onclick = () => {
+  const r = parseResult($('paste').value), l = parseLink($('link').value.trim());
+  if (!r.swimmer && r.time === undefined) return $('imported').textContent = 'No result found in that text';
+  const length = Math.max(0, ...Object.keys(r.splits).map(Number));
+  if ([50, 100, 200].includes(length) && length !== distance) {
+    if ((marks.length || typed()) && !confirm('This is a ' + length + ' m result. Clear the current marks and typed values?')) return;
+    distance = length; $('race').value = length;
+    marks = []; manual = []; history = []; $('scroll').scrollTop = 0;
+  }
+  official = {rt: r.rt, time: r.time, splits: r.splits};
+  info.swimmer = r.swimmer || ''; info.race = l.race || ''; info.date = l.date || '';
+  draw(); fit();
+  $('imported').textContent = 'Imported ' + (r.swimmer || '') + (r.time === undefined ? '' : ', ' + clock(r.time));
+};
+
 // ---- send to Google Sheets ----
 ['endpoint', 'password'].forEach(id => {
   try { $(id).value = localStorage.getItem('sheet_' + id) || ''; } catch (e) {}
@@ -262,12 +315,12 @@ function draw(){
 const asNumber = v => /^-?\d+([.,]\d+)?$/.test((v || '').trim()) ? Number(v.trim().replace(',', '.')) : (v || '');
 function sheetBlock(){
   const lengths = distance / 25, merges = [], round = v => v === null ? '' : Math.round(v * 100) / 100;
-  const rt = span(0, 1), data = results();
+  const rt = official.rt ?? span(0, 1), data = results();
   const rows = data.map((r, n) => {
     const whole = size => {  // value for the 200m / 100m / 50m columns
       const per = size / 25;
       if (size > distance || n % per) return '';
-      const v = span(n ? touch(n - 1) : 0, touch(n + per - 1));
+      const v = officialSpan(25 * n, 25 * (n + per)) ?? span(n ? touch(n - 1) : 0, touch(n + per - 1));
       return v === null ? '' : size >= 100 ? v / 86400 : round(v);  // Sheets counts time in days
     };
     const m = manual[n] || {};
@@ -326,7 +379,7 @@ $('csv').onclick = () => {
   a.download = 'race_' + distance + 'm.csv'; a.click();
 };
 document.addEventListener('keydown', e => {
-  if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' || e.target.isContentEditable) return;
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
   if (!ready || e.ctrlKey || e.metaKey) return;
   const k = e.key.toLowerCase(), f = 1 / Number($('fps').value);
   if (k === ' ') player.getPlayerState() === 1 ? player.pauseVideo() : player.playVideo();
