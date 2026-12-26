@@ -59,6 +59,10 @@
 <th class="count">(25m) stroke count</th><th>DPS</th><th class="freq">Freq</th><th>Tempo</th></tr>
 </thead>
 <tbody id="results"></tbody></table></div>
+<p><button id="send">Send to Sheets</button> <span id="status"></span></p>
+<details><summary>Google Sheets settings</summary>
+<input id="endpoint" size="70" placeholder="Web app URL (ends in /exec)">
+<input id="password" type="password" placeholder="Password"></details>
 <script src="https://www.youtube.com/iframe_api"></script>
 <script>
 const $ = id => document.getElementById(id);
@@ -160,6 +164,7 @@ function drawResults(){
     cell(r.freq, 'freq'); cell(r.tempo);
   });
 }
+const summary = () => [span(0, 1), span(0, 2), span(0, touch(distance / 25 - 1))].map((v, i) => [i, v]);
 const typed = () => manual.some(m => m && Object.values(m).some(Boolean));
 $('comma').onchange = () => drawResults();
 
@@ -249,6 +254,54 @@ function draw(){
   }
   drawResults();
 }
+// ---- send to Google Sheets ----
+['endpoint', 'password'].forEach(id => {
+  try { $(id).value = localStorage.getItem('sheet_' + id) || ''; } catch (e) {}
+  $(id).oninput = () => { try { localStorage.setItem('sheet_' + id, $(id).value.trim()); } catch (e) {} };
+});
+const asNumber = v => /^-?\d+([.,]\d+)?$/.test((v || '').trim()) ? Number(v.trim().replace(',', '.')) : (v || '');
+function sheetBlock(){
+  const lengths = distance / 25, merges = [], round = v => v === null ? '' : Math.round(v * 100) / 100;
+  const rt = span(0, 1), data = results();
+  const rows = data.map((r, n) => {
+    const whole = size => {  // value for the 200m / 100m / 50m columns
+      const per = size / 25;
+      if (size > distance || n % per) return '';
+      const v = span(n ? touch(n - 1) : 0, touch(n + per - 1));
+      return v === null ? '' : size >= 100 ? v / 86400 : round(v);  // Sheets counts time in days
+    };
+    const m = manual[n] || {};
+    const start = n === 0 ? round(span(0, 2)) : n === 1 && rt !== null ? '(' + fmt(rt) + ')' : '';
+    return [...INFO.map(k => n ? '' : info[k] || ''), '', whole(200), whole(100), whole(50), round(r.split),
+      start, asNumber(m.kicks), asNumber(m.underwater), asNumber(m.strokes), '',
+      r.rate ? Math.round(r.rate) : '', r.rate ? round(60 / r.rate) : ''];
+  });
+  for (let col = 1; col <= 9; col++) merges.push([0, col, lengths]);
+  [[200, 10], [100, 11], [50, 12]].forEach(([size, col]) => {
+    const per = size / 25;
+    if (size > distance) merges.push([0, col, lengths]);
+    else if (per > 1) for (let n = 0; n < lengths; n += per) merges.push([n, col, per]);
+  });
+  return {rows, merges};
+}
+let lastSent = '';
+$('send').onclick = async () => {
+  const url = $('endpoint').value.trim(), say = t => $('status').textContent = t;
+  if (!url.startsWith('https://script.google.com/')) return say('Add your web app URL under Google Sheets settings');
+  if (summary().some(([, v]) => v === null) && !confirm('Some main marks are missing. Send anyway?')) return;
+  const block = sheetBlock(), key = JSON.stringify(block);
+  if (key === lastSent && !confirm('These results were already sent. Send again?')) return;
+  $('send').disabled = true; say('Sending…');
+  try {
+    const answer = await (await fetch(url, {method:'POST',
+      body:JSON.stringify({password:$('password').value.trim(), ...block})})).text();
+    if (answer === 'OK') { lastSent = key; say('Added to the sheet'); }
+    else say(answer.length < 200 ? answer : 'The sheet did not accept it. Check the deployment settings');
+  } catch (e) {
+    say('No confirmation received. Check the sheet before sending again');
+  }
+  $('send').disabled = false;
+};
 $('mark').onclick = () => mark();
 $('csv').onclick = () => {
   const comma = $('comma').checked, sep = comma ? ';' : ',';
